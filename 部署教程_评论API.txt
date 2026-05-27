@@ -1,0 +1,135 @@
+============================================================
+  飞牛 NAS 部署 music-comments-api + 定时获取网易云评论
+============================================================
+
+前置条件：
+  - 飞牛 NAS 已安装 Docker（在应用商店搜索安装即可）
+  - 网易云增强 API 已在阿里云 VPS 上运行（端口 3000）
+  - VPS 与 NAS 通过 Easytier 组网互联
+
+============================================================
+  第一步：在 NAS 上创建项目目录
+============================================================
+
+SSH 登录飞牛 NAS 后执行：
+
+  mkdir -p /vol1/docker/music-comments
+  cd /vol1/docker/music-comments
+
+============================================================
+  第二步：上传并配置生成脚本
+============================================================
+
+将 generate_comments.py 上传到 /vol1/docker/music-comments/
+
+2.1 修改脚本中的 API 地址（如果你部署在别处）：
+
+  编辑 generate_comments.py，找到第 18 行：
+
+    API_BASE = "http://106.15.48.55:3000"
+
+  如果增强 API 地址不同，改成你的地址。注意末尾不要加 "/"
+
+2.2 确认你的音乐文件存储路径，例如：
+
+    /vol1/音乐/
+
+  如果你用 Docker 的 music-tag-web 管理音乐，
+  可能在 /vol1/docker/music-tag-web/data/ 下。
+  记好这个路径，后面要用。
+
+============================================================
+  第三步：首次手动运行，生成 comments_data.json
+============================================================
+
+  cd /vol1/docker/music-comments
+
+  # 安装依赖（只需要 mutagen，大部分飞牛自带）
+  pip3 install mutagen
+
+  # 运行（替换路径为你实际的音乐目录）
+  python3 generate_comments.py "/vol1/1000/music" comments_data.json
+
+  等待完成后检查：
+
+  ls -la comments_data.json
+
+  应显示文件大小 > 0，说明生成成功。
+
+============================================================
+  第四步：部署 music-comments-api Docker 容器
+============================================================
+
+  docker pull ghcr.io/uparrows/music-comments-api:latest
+
+  docker run -d \
+    --name music-comments \
+    --restart unless-stopped \
+    -p 8080:8080 \
+    -v /vol1/docker/music-comments/comments_data.json:/app/data/comments_data.json \
+    ghcr.io/uparrows/music-comments-api:latest
+
+  验证：
+
+  curl http://localhost:8080/api/comment/generate-test-data
+
+  看到 JSON 响应说明容器正常运行。
+
+============================================================
+  第五步：在 music-tag-web 播放器中配置评论 API
+============================================================
+
+  你的播放器（如 Navidrome/音流/Symfonic 等）设置中
+  找到"评论 API"或"Lyrics/Comment API"配置项
+  填写：
+
+    http://192.168.100.178:8080
+
+  保存后即可在播放器看到评论。
+
+============================================================
+  第六步：配置定时任务（每天自动更新评论）
+============================================================
+
+  crontab -e
+
+  添加以下一行（每天凌晨 3:00 运行）：
+
+    0 3 * * * python3 /vol1/docker/music-comments/generate_comments.py "/vol1/音乐" /vol1/docker/music-comments/comments_data.json >> /vol1/docker/music-comments/cron.log 2>&1
+
+  保存退出。验证定时任务：
+
+    crontab -l
+
+============================================================
+  第七步：验证完整链路
+============================================================
+
+  1. 浏览器访问：
+     http://192.168.100.178:8080
+     应返回 music-comments-api 的服务信息
+
+  2. 检查评论数据：
+     cat /vol1/docker/music-comments/comments_data.json | python3 -c "import json,sys; d=json.load(sys.stdin); print(f'{len(d)} 条评论, {len(set(c[\"song_name\"] for c in d))} 首歌曲')"
+
+  3. 等第二天查看定时任务日志：
+     cat /vol1/docker/music-comments/cron.log
+
+============================================================
+  附：常用命令
+============================================================
+
+  立即增量更新（只抓新歌）：
+    python3 /vol1/docker/music-comments/generate_comments.py "/vol1/音乐" /vol1/docker/music-comments/comments_data.json
+
+  强制全量重建（重新抓所有歌曲）：
+    python3 /vol1/docker/music-comments/generate_comments.py "/vol1/音乐" /vol1/docker/music-comments/comments_data.json --full
+
+  重启评论 API 容器：
+    docker restart music-comments
+
+  查看容器日志：
+    docker logs music-comments
+
+  手动测试容器是否在运行：
+    docker ps | grep music-comments
